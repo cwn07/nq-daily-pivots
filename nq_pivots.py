@@ -150,8 +150,8 @@ def add_gex_candidates(candidates, gex_df, ratio, current_price, base_weight, ta
         call_g = float(row["call_gex"])
         put_g = abs(float(row["put_gex"]))
 
-        # Heavy positive call gamma below price acts as a strong DS floor;
-        # extreme GEX barrier above price acts as a strong US ceiling.
+        # Heavy positive call gamma below price acts as a strong ds floor;
+        # extreme GEX barrier above price acts as a strong us ceiling.
         is_floor = (
             mapped_nq < current_price
             and strength >= 0.65
@@ -411,7 +411,7 @@ def build_candidate_levels():
 
 
 # ==========================================
-# 4. CLUSTER & LABEL PIVOTS (US, R2, R1, PV, S1, S2, DS)
+# 4. CLUSTER & LABEL PIVOTS (us, r2, r1, pv, s1, s2, ds)
 # ==========================================
 def select_final_pivots(current_price, candidates):
     # Focus on reasonable intraday NQ range (+/- 380 points from current price)
@@ -444,7 +444,7 @@ def select_final_pivots(current_price, candidates):
     for cl in clusters:
         cl["price"] = round(cl["price"] * 4) / 4.0
 
-    # 1. Pick Pivot(s) (PV) within +/- 32 pts of current price
+    # 1. Pick Pivot(s) (pv) within +/- 32 pts of current price
     pv_zone = [cl for cl in clusters if abs(cl["price"] - current_price) <= 32]
     pv_zone.sort(key=lambda x: x["weight"], reverse=True)
     pvs = sorted(pv_zone[:2], key=lambda x: x["price"]) if pv_zone else []
@@ -455,7 +455,7 @@ def select_final_pivots(current_price, candidates):
 
     pv_prices = {p["price"] for p in pvs}
 
-    # 2. Pick Resistance levels above PV (min 35 pts above highest PV and 35 pts apart)
+    # 2. Pick Resistance levels above pv (min 35 pts above highest pv and 35 pts apart)
     top_pv = max(pv_prices) if pv_prices else current_price
     res_candidates = [
         cl for cl in clusters if cl["price"] >= top_pv + 35 and cl["price"] not in pv_prices
@@ -468,7 +468,7 @@ def select_final_pivots(current_price, candidates):
         if len(selected_res) == 2:
             break
 
-    # 3. Pick Support levels below PV (min 35 pts below lowest PV and 35 pts apart)
+    # 3. Pick Support levels below pv (min 35 pts below lowest pv and 35 pts apart)
     bot_pv = min(pv_prices) if pv_prices else current_price
     sup_candidates = [
         cl for cl in clusters if cl["price"] <= bot_pv - 35 and cl["price"] not in pv_prices
@@ -481,7 +481,7 @@ def select_final_pivots(current_price, candidates):
         if len(selected_sup) == 2:
             break
 
-    # Keep total pivots strictly between 3 and 5 (if 2 PVs exist, trim the weaker outer S/R)
+    # Keep total pivots strictly between 3 and 5 (if 2 pvs exist, trim the weaker outer s/r)
     while len(pvs) + len(selected_res) + len(selected_sup) > 5:
         if len(selected_res) > 1 and len(selected_sup) > 1:
             if selected_res[-1]["weight"] < selected_sup[-1]["weight"]:
@@ -495,30 +495,30 @@ def select_final_pivots(current_price, candidates):
         else:
             pvs.pop()
 
-    # Order outward from pivot: R1 -> R2/US, S1 -> S2/DS
+    # Order outward from pivot: r1 -> r2/us, s1 -> s2/ds
     selected_res.sort(key=lambda x: x["price"])
     selected_sup.sort(key=lambda x: x["price"], reverse=True)
 
     final_levels = []
 
     if len(pvs) == 1:
-        final_levels.append({"label": "PV", "price": pvs[0]["price"]})
+        final_levels.append({"label": "pv", "price": pvs[0]["price"]})
     elif len(pvs) == 2:
-        final_levels.append({"label": "PV1", "price": pvs[0]["price"]})
-        final_levels.append({"label": "PV2", "price": pvs[1]["price"]})
+        final_levels.append({"label": "pv1", "price": pvs[0]["price"]})
+        final_levels.append({"label": "pv2", "price": pvs[1]["price"]})
 
     for idx, r in enumerate(selected_res):
         if idx == len(selected_res) - 1 and (r["is_extreme_ceiling"] or r["weight"] >= 9.0):
-            lbl = "US"
+            lbl = "us"
         else:
-            lbl = f"R{idx + 1}"
+            lbl = f"r{idx + 1}"
         final_levels.append({"label": lbl, "price": r["price"]})
 
     for idx, s in enumerate(selected_sup):
         if idx == len(selected_sup) - 1 and (s["is_extreme_floor"] or s["weight"] >= 9.0):
-            lbl = "DS"
+            lbl = "ds"
         else:
-            lbl = f"S{idx + 1}"
+            lbl = f"s{idx + 1}"
         final_levels.append({"label": lbl, "price": s["price"]})
 
     final_levels.sort(key=lambda x: x["price"], reverse=True)
@@ -576,8 +576,8 @@ def render_chart(df, session_date, current_price, final_levels, output_path="nq_
     ax.set_xlim(mdates.date2num(start_dt), mdates.date2num(end_dt))
 
     # Plot Pivot Lines + Soft Fading Grey-White Halo Zones + Bold/Italic Size 8 Labels
-    halo_half_height = y_span * 0.022
-    num_bands = 14
+    halo_half_height = y_span * 0.044
+    num_bands = 24
     label_x = mdates.date2num(end_dt - timedelta(minutes=8))
 
     for lvl in final_levels:
@@ -587,7 +587,7 @@ def render_chart(df, session_date, current_price, final_levels, output_path="nq_
         for step in range(1, num_bands + 1):
             frac = step / num_bands
             band_h = halo_half_height * frac
-            alpha = 0.024 * (1.0 - frac)
+            alpha = 0.028 * (1.0 - frac)
             ax.axhspan(p - band_h, p + band_h, color="#D8D8D8", alpha=alpha, lw=0, zorder=1)
 
         ax.axhline(p, color=PIVOT_COLOR, linewidth=2.0, zorder=5)
@@ -652,13 +652,14 @@ def main():
 
     formatted_date = session_date.strftime("%a. %d/%m/%y")
     levels_summary = " | ".join(
-        [f"{lvl['label']}: {lvl['price']:,.2f}" for lvl in final_levels]
+        [f"vix-{vix_spot:.2f}"]
+        + [f"{lvl['label']}-{lvl['price']:,.2f}" for lvl in final_levels]
     )
 
     payload = {
         "content": (
-            f"**NQ1! Key Levels & Pivot Chart**\n"
-            f"*{formatted_date}* — VIX: {vix_spot:.2f}\n"
+            f"**NQ Key Levels & Pivots**\n"
+            f"*{formatted_date}* ||<@&1580684786706419762>||\n"
             f"{levels_summary}"
         )
     }
