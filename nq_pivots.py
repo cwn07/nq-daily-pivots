@@ -575,9 +575,9 @@ def render_chart(df, session_date, current_price, final_levels, output_path="nq_
     # X-axis limits: 00:00 AM to 11:00 AM EST
     ax.set_xlim(mdates.date2num(start_dt), mdates.date2num(end_dt))
 
-    # Plot Pivot Lines + Soft Fading Grey-White Halo Zones + Bold/Italic Size 8 Labels
+    # Plot Pivot Lines + Continuous Fading Reaction Zones + Bold/Italic Size 8 Labels
     halo_half_height = y_span * 0.044
-    num_bands = 24
+    num_bands = 32
     label_x = mdates.date2num(end_dt - timedelta(minutes=8))
 
     for lvl in final_levels:
@@ -587,8 +587,8 @@ def render_chart(df, session_date, current_price, final_levels, output_path="nq_
         for step in range(1, num_bands + 1):
             frac = step / num_bands
             band_h = halo_half_height * frac
-            alpha = 0.028 * (1.0 - frac)
-            ax.axhspan(p - band_h, p + band_h, color="#D8D8D8", alpha=alpha, lw=0, zorder=1)
+            alpha = 0.032 * ((1.0 - frac) ** 0.7)
+            ax.axhspan(p - band_h, p + band_h, color="#E0E0E0", alpha=alpha, lw=0, zorder=1)
 
         ax.axhline(p, color=PIVOT_COLOR, linewidth=2.0, zorder=5)
 
