@@ -1,0 +1,26 @@
+name: Daily NQ1! Pivot Chart
+
+on:
+  workflow_dispatch: # Allows manual testing and sharp 9:15 AM EST API triggers (Step 4)
+
+jobs:
+  send-nq-chart:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          pip install --upgrade pip
+          pip install yfinance requests pandas matplotlib tzdata
+
+      - name: Run NQ Pivot Script
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: python nq_pivots.py
