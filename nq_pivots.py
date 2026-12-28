@@ -576,7 +576,7 @@ def render_chart(df, session_date, current_price, final_levels, output_path="nq_
     ax.set_xlim(mdates.date2num(start_dt), mdates.date2num(end_dt))
 
     # Plot Pivot Lines + Continuous Fading Reaction Zones + Bold/Italic Size 8 Labels
-    halo_half_height = y_span * 0.044
+    halo_half_height = y_span * 0.022
     num_bands = 32
     label_x = mdates.date2num(end_dt - timedelta(minutes=8))
 
