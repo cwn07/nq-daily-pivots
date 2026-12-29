@@ -792,7 +792,7 @@ def main():
 
     payload = {
         "content": (
-            f"**NQ / QQQ Key Levels & Pivots**\n"
+            f"**NQ / QQQ Halo Zones**\n"
             f"*{formatted_date}* {ROLE_MENTION}\n"
             f"vix: {vix_spot:.2f}\n"
             f"nq: {nq_summary}\n"
