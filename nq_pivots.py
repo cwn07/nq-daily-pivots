@@ -778,8 +778,7 @@ def main():
 
     formatted_date = nq["date"].strftime("%a. %d/%m/%y")
     nq_summary = " | ".join(
-        [f"vix-{vix_spot:.2f}"]
-        + [f"{lvl['label']}-{lvl['price']:,.2f}" for lvl in nq_levels]
+        [f"{lvl['label']}-{lvl['price']:,.2f}" for lvl in nq_levels]
     )
     qqq_summary = " | ".join(
         [f"{lvl['label']}-{int(round(lvl['price'])):,}" for lvl in qqq_levels]
@@ -787,8 +786,9 @@ def main():
 
     payload = {
         "content": (
-            f"**NQ & QQQ Key Levels & Pivots**\n"
+            f"**NQ / QQQ Key Levels & Pivots**\n"
             f"*{formatted_date}* {ROLE_MENTION}\n"
+            f"vix: {vix_spot:.2f}\n"
             f"nq: {nq_summary}\n"
             f"qqq: {qqq_summary}"
         )
