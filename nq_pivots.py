@@ -15,6 +15,7 @@ from matplotlib.patches import Rectangle
 
 WEBHOOK_URL = os.environ["DISCORD_WEBHOOK_URL"]
 EST = ZoneInfo("America/New_York")
+ROLE_MENTION = "||<@&1580684786706419762>||"
 
 
 # ==========================================
@@ -145,7 +146,7 @@ def add_gex_candidates(candidates, gex_df, ratio, current_price, base_weight, ta
         return
 
     for _, row in top.iterrows():
-        mapped_nq = float(row["strike"]) * ratio
+        mapped_price = float(row["strike"]) * ratio
         strength = abs(float(row["net_gex"])) / max_abs
         call_g = float(row["call_gex"])
         put_g = abs(float(row["put_gex"]))
@@ -153,15 +154,15 @@ def add_gex_candidates(candidates, gex_df, ratio, current_price, base_weight, ta
         # Heavy positive call gamma below price acts as a strong ds floor;
         # extreme GEX barrier above price acts as a strong us ceiling.
         is_floor = (
-            mapped_nq < current_price
+            mapped_price < current_price
             and strength >= 0.65
             and (call_g > put_g * 1.8 or put_g > call_g * 2.2)
         )
-        is_ceiling = mapped_nq > current_price and strength >= 0.75
+        is_ceiling = mapped_price > current_price and strength >= 0.75
 
         candidates.append(
             {
-                "price": mapped_nq,
+                "price": mapped_price,
                 "weight": base_weight + (2.5 * strength),
                 "tag": tag,
                 "is_extreme_floor": is_floor,
@@ -294,134 +295,186 @@ def extract_1h_swings(df_1h, mult, label, lookback=3):
     return out
 
 
+def slice_session_window(df_1m, target_date):
+    """Slice 00:00-09:15 EST for target_date, falling back to the latest available date."""
+    start_dt = datetime(target_date.year, target_date.month, target_date.day, 0, 0, tzinfo=EST)
+    cutoff_dt = datetime(target_date.year, target_date.month, target_date.day, 9, 15, tzinfo=EST)
+    session = df_1m[(df_1m.index >= start_dt) & (df_1m.index <= cutoff_dt)].copy()
+
+    if session.empty:
+        target_date = df_1m.index[-1].date()
+        start_dt = datetime(target_date.year, target_date.month, target_date.day, 0, 0, tzinfo=EST)
+        cutoff_dt = datetime(target_date.year, target_date.month, target_date.day, 9, 15, tzinfo=EST)
+        session = df_1m[(df_1m.index >= start_dt) & (df_1m.index <= cutoff_dt)].copy()
+
+    if session.empty:
+        session = df_1m.tail(555).copy()
+        target_date = session.index[-1].date()
+
+    return session, target_date
+
+
 # ==========================================
-# 3. GATHER MARKET DATA, HTF LEVELS & GEX
+# 3. GATHER MARKET DATA, HTF LEVELS & GEX (NQ + QQQ)
 # ==========================================
-def build_candidate_levels():
-    # 1-minute NQ futures data (last 5 days to cover overnight + prior sessions)
+def build_all_market_data():
+    # 1-minute data (prepost=True ensures QQQ pre-market candles from 04:00 EST are included)
     nq_1m = ensure_est_index(yf.Ticker("NQ=F").history(period="5d", interval="1m"))
+    qqq_1m = ensure_est_index(
+        yf.Ticker("QQQ").history(period="5d", interval="1m", prepost=True)
+    )
     if nq_1m.empty:
         raise RuntimeError("Failed to fetch NQ=F 1-minute data from yfinance.")
+    if qqq_1m.empty:
+        raise RuntimeError("Failed to fetch QQQ 1-minute data from yfinance.")
 
     # Daily & 1-hour data for NQ, NDX, QQQ, SPX, VIX
     nq_d = yf.Ticker("NQ=F").history(period="90d", interval="1d")
     ndx_d = yf.Ticker("^NDX").history(period="90d", interval="1d")
+    qqq_d = yf.Ticker("QQQ").history(period="90d", interval="1d")
     nq_1h = yf.Ticker("NQ=F").history(period="14d", interval="1h")
     ndx_1h = yf.Ticker("^NDX").history(period="14d", interval="1h")
-    qqq_d = yf.Ticker("QQQ").history(period="10d", interval="1d")
+    qqq_1h = yf.Ticker("QQQ").history(period="14d", interval="1h")
     spx_d = yf.Ticker("^GSPC").history(period="10d", interval="1d")
     vix_d = yf.Ticker("^VIX").history(period="10d", interval="1d")
 
     if any(df.empty for df in (nq_d, ndx_d, qqq_d, spx_d, vix_d)):
         raise RuntimeError("One or more required daily tickers returned empty data.")
 
-    # Target session window: today 00:00-09:15 EST, or most recent available session
     now_est = datetime.now(EST)
-    session_date = now_est.date()
-    start_dt = datetime(session_date.year, session_date.month, session_date.day, 0, 0, tzinfo=EST)
-    cutoff_dt = datetime(session_date.year, session_date.month, session_date.day, 9, 15, tzinfo=EST)
+    nq_session, nq_date = slice_session_window(nq_1m, now_est.date())
+    qqq_session, qqq_date = slice_session_window(qqq_1m, nq_date)
 
-    session_1m = nq_1m[(nq_1m.index >= start_dt) & (nq_1m.index <= cutoff_dt)].copy()
-    if session_1m.empty:
-        session_date = nq_1m.index[-1].date()
-        start_dt = datetime(session_date.year, session_date.month, session_date.day, 0, 0, tzinfo=EST)
-        cutoff_dt = datetime(session_date.year, session_date.month, session_date.day, 9, 15, tzinfo=EST)
-        session_1m = nq_1m[(nq_1m.index >= start_dt) & (nq_1m.index <= cutoff_dt)].copy()
-
-    if session_1m.empty:
-        session_1m = nq_1m.tail(555).copy()
-
-    current_price = float(session_1m["Close"].iloc[-1])
+    nq_price = float(nq_session["Close"].iloc[-1])
+    qqq_price = float(qqq_session["Close"].iloc[-1])
     qqq_spot = float(qqq_d["Close"].iloc[-1])
     spx_spot = float(spx_d["Close"].iloc[-1])
     ndx_spot = float(ndx_d["Close"].iloc[-1])
     vix_spot = float(vix_d["Close"].iloc[-1])
 
-    # Dynamic ratios to project QQQ, SPX, and NDX levels accurately onto NQ1!
-    nq_to_qqq = current_price / qqq_spot
-    nq_to_spx = current_price / spx_spot
-    nq_to_ndx = current_price / ndx_spot
-
-    candidates = []
-
-    # --- A. QQQ & SPX GEX Levels (CBOE primary, yfinance OI fallback) ---
+    # Fetch QQQ & SPX GEX once (shared by both NQ and QQQ level engines)
     qqq_gex = fetch_cboe_gex("QQQ", qqq_spot)
     if qqq_gex.empty:
         qqq_gex = fetch_yf_oi_fallback("QQQ", qqq_spot)
-    add_gex_candidates(candidates, qqq_gex, nq_to_qqq, current_price, 4.0, "QQQ_GEX")
 
     spx_gex = fetch_cboe_gex("_SPX", spx_spot)
     if spx_gex.empty:
         spx_gex = fetch_yf_oi_fallback("^SPX", spx_spot)
-    add_gex_candidates(candidates, spx_gex, nq_to_spx, current_price, 3.5, "SPX_GEX")
 
-    # --- B. Overnight / Current Day High & Low (00:00-09:15 EST) ---
-    session_high = float(session_1m["High"].max())
-    session_low = float(session_1m["Low"].min())
-    candidates.append(
-        {
-            "price": session_high,
-            "weight": 3.5,
-            "tag": "ONH",
-            "is_extreme_floor": False,
-            "is_extreme_ceiling": False,
-        }
-    )
-    candidates.append(
-        {
-            "price": session_low,
-            "weight": 3.5,
-            "tag": "ONL",
-            "is_extreme_floor": False,
-            "is_extreme_ceiling": False,
-        }
-    )
-
-    # --- C. NDX & NQ HTF Levels (PDH/PDL/PDC, CWH/CWL, PWH/PWL, PMH/PML) ---
-    candidates.extend(
-        extract_htf_levels(ndx_d, nq_to_ndx, "NDX", session_date, session_high, session_low)
-    )
-    candidates.extend(
-        extract_htf_levels(nq_d, 1.0, "NQ", session_date, session_high, session_low)
-    )
-
-    # --- D. Recent 1-Hour Swing Highs / Lows ---
-    candidates.extend(extract_1h_swings(ndx_1h, nq_to_ndx, "NDX"))
-    candidates.extend(extract_1h_swings(nq_1h, 1.0, "NQ"))
-
-    # --- E. VIX Full-Point Magnet & Psychological NQ 50/100 Levels ---
     vix_dist_to_int = abs(vix_spot - round(vix_spot))
     vix_round_boost = 1.3 if vix_dist_to_int <= 0.25 else 1.0
 
-    base_50 = round(current_price / 50.0) * 50.0
+    # ---------- NQ CANDIDATES ----------
+    nq_to_qqq = nq_price / qqq_spot
+    nq_to_spx = nq_price / spx_spot
+    nq_to_ndx = nq_price / ndx_spot
+    nq_candidates = []
+
+    add_gex_candidates(nq_candidates, qqq_gex, nq_to_qqq, nq_price, 4.0, "QQQ_GEX")
+    add_gex_candidates(nq_candidates, spx_gex, nq_to_spx, nq_price, 3.5, "SPX_GEX")
+
+    nq_high = float(nq_session["High"].max())
+    nq_low = float(nq_session["Low"].min())
+    nq_candidates.append(
+        {"price": nq_high, "weight": 3.5, "tag": "ONH", "is_extreme_floor": False, "is_extreme_ceiling": False}
+    )
+    nq_candidates.append(
+        {"price": nq_low, "weight": 3.5, "tag": "ONL", "is_extreme_floor": False, "is_extreme_ceiling": False}
+    )
+
+    nq_candidates.extend(extract_htf_levels(ndx_d, nq_to_ndx, "NDX", nq_date, nq_high, nq_low))
+    nq_candidates.extend(extract_htf_levels(nq_d, 1.0, "NQ", nq_date, nq_high, nq_low))
+    nq_candidates.extend(extract_1h_swings(ndx_1h, nq_to_ndx, "NDX"))
+    nq_candidates.extend(extract_1h_swings(nq_1h, 1.0, "NQ"))
+
+    base_50 = round(nq_price / 50.0) * 50.0
     for offset in range(-350, 400, 50):
         lvl = base_50 + offset
         w = (2.8 if lvl % 100 == 0 else 1.8) * vix_round_boost
-        candidates.append(
+        nq_candidates.append(
+            {"price": lvl, "weight": w, "tag": "PSYCH", "is_extreme_floor": False, "is_extreme_ceiling": False}
+        )
+
+    # ---------- QQQ CANDIDATES (rounded to whole dollars) ----------
+    qqq_to_spx = qqq_price / spx_spot
+    qqq_to_ndx = qqq_price / ndx_spot
+    qqq_candidates = []
+
+    add_gex_candidates(qqq_candidates, qqq_gex, 1.0, qqq_price, 4.0, "QQQ_GEX")
+    add_gex_candidates(qqq_candidates, spx_gex, qqq_to_spx, qqq_price, 3.5, "SPX_GEX")
+
+    qqq_high = float(qqq_session["High"].max())
+    qqq_low = float(qqq_session["Low"].min())
+    qqq_candidates.append(
+        {"price": qqq_high, "weight": 3.5, "tag": "ONH", "is_extreme_floor": False, "is_extreme_ceiling": False}
+    )
+    qqq_candidates.append(
+        {"price": qqq_low, "weight": 3.5, "tag": "ONL", "is_extreme_floor": False, "is_extreme_ceiling": False}
+    )
+
+    qqq_candidates.extend(extract_htf_levels(ndx_d, qqq_to_ndx, "NDX", qqq_date, qqq_high, qqq_low))
+    qqq_candidates.extend(extract_htf_levels(qqq_d, 1.0, "QQQ", qqq_date, qqq_high, qqq_low))
+    qqq_candidates.extend(extract_1h_swings(ndx_1h, qqq_to_ndx, "NDX"))
+    qqq_candidates.extend(extract_1h_swings(qqq_1h, 1.0, "QQQ"))
+
+    # Psychological round-dollar levels on QQQ (+/- $10), boosted on $5 and $10 marks
+    base_1 = round(qqq_price)
+    for offset in range(-10, 11):
+        lvl = float(base_1 + offset)
+        if lvl % 10 == 0:
+            base_w = 2.8
+        elif lvl % 5 == 0:
+            base_w = 2.2
+        else:
+            base_w = 1.4
+        qqq_candidates.append(
             {
                 "price": lvl,
-                "weight": w,
+                "weight": base_w * vix_round_boost,
                 "tag": "PSYCH",
                 "is_extreme_floor": False,
                 "is_extreme_ceiling": False,
             }
         )
 
-    return session_1m, session_date, current_price, vix_spot, candidates
+    return {
+        "vix_spot": vix_spot,
+        "nq": {
+            "session": nq_session,
+            "date": nq_date,
+            "price": nq_price,
+            "candidates": nq_candidates,
+        },
+        "qqq": {
+            "session": qqq_session,
+            "date": qqq_date,
+            "price": qqq_price,
+            "candidates": qqq_candidates,
+        },
+    }
 
 
 # ==========================================
 # 4. CLUSTER & LABEL PIVOTS (us, r2, r1, pv, s1, s2, ds)
 # ==========================================
-def select_final_pivots(current_price, candidates):
-    # Focus on reasonable intraday NQ range (+/- 380 points from current price)
-    valid = [c for c in candidates if abs(c["price"] - current_price) <= 380]
+def select_final_pivots(
+    current_price,
+    candidates,
+    max_range=380.0,
+    merge_dist=18.0,
+    pv_dist=32.0,
+    min_sep=35.0,
+    round_fn=None,
+):
+    if round_fn is None:
+        round_fn = lambda p: round(p * 4) / 4.0
+
+    valid = [c for c in candidates if abs(c["price"] - current_price) <= max_range]
     valid.sort(key=lambda x: x["price"])
 
-    # Merge levels within 18 NQ points into high-confluence clusters
     clusters = []
     for c in valid:
-        if not clusters or (c["price"] - clusters[-1]["price"]) > 18.0:
+        if not clusters or (c["price"] - clusters[-1]["price"]) > merge_dist:
             clusters.append(
                 {
                     "price": c["price"],
@@ -440,14 +493,33 @@ def select_final_pivots(current_price, candidates):
             prev["is_extreme_floor"] = prev["is_extreme_floor"] or c["is_extreme_floor"]
             prev["is_extreme_ceiling"] = prev["is_extreme_ceiling"] or c["is_extreme_ceiling"]
 
-    # Snap final cluster prices cleanly to nearest 0.25 NQ tick
+    # Snap final cluster prices (0.25 tick for NQ, whole dollar for QQQ) and merge duplicates
+    deduped = {}
     for cl in clusters:
-        cl["price"] = round(cl["price"] * 4) / 4.0
+        snapped = float(round_fn(cl["price"]))
+        if snapped not in deduped:
+            item = dict(cl)
+            item["price"] = snapped
+            deduped[snapped] = item
+        else:
+            existing = deduped[snapped]
+            existing["weight"] += cl["weight"]
+            existing["count"] += cl["count"]
+            existing["is_extreme_floor"] = existing["is_extreme_floor"] or cl["is_extreme_floor"]
+            existing["is_extreme_ceiling"] = existing["is_extreme_ceiling"] or cl["is_extreme_ceiling"]
 
-    # 1. Pick Pivot(s) (pv) within +/- 32 pts of current price
-    pv_zone = [cl for cl in clusters if abs(cl["price"] - current_price) <= 32]
+    clusters = sorted(deduped.values(), key=lambda x: x["price"])
+
+    # 1. Pick Pivot(s) (pv) near current price
+    pv_zone = [cl for cl in clusters if abs(cl["price"] - current_price) <= pv_dist]
     pv_zone.sort(key=lambda x: x["weight"], reverse=True)
-    pvs = sorted(pv_zone[:2], key=lambda x: x["price"]) if pv_zone else []
+    pvs = []
+    for cand in pv_zone:
+        if all(abs(cand["price"] - p["price"]) >= min_sep for p in pvs):
+            pvs.append(cand)
+        if len(pvs) == 2:
+            break
+    pvs.sort(key=lambda x: x["price"])
 
     if not pvs and clusters:
         closest = min(clusters, key=lambda x: abs(x["price"] - current_price))
@@ -455,28 +527,28 @@ def select_final_pivots(current_price, candidates):
 
     pv_prices = {p["price"] for p in pvs}
 
-    # 2. Pick Resistance levels above pv (min 35 pts above highest pv and 35 pts apart)
+    # 2. Pick Resistance levels above pv
     top_pv = max(pv_prices) if pv_prices else current_price
     res_candidates = [
-        cl for cl in clusters if cl["price"] >= top_pv + 35 and cl["price"] not in pv_prices
+        cl for cl in clusters if cl["price"] >= top_pv + min_sep and cl["price"] not in pv_prices
     ]
     res_candidates.sort(key=lambda x: x["weight"], reverse=True)
     selected_res = []
     for cand in res_candidates:
-        if all(abs(cand["price"] - r["price"]) >= 35 for r in selected_res):
+        if all(abs(cand["price"] - r["price"]) >= min_sep for r in selected_res):
             selected_res.append(cand)
         if len(selected_res) == 2:
             break
 
-    # 3. Pick Support levels below pv (min 35 pts below lowest pv and 35 pts apart)
+    # 3. Pick Support levels below pv
     bot_pv = min(pv_prices) if pv_prices else current_price
     sup_candidates = [
-        cl for cl in clusters if cl["price"] <= bot_pv - 35 and cl["price"] not in pv_prices
+        cl for cl in clusters if cl["price"] <= bot_pv - min_sep and cl["price"] not in pv_prices
     ]
     sup_candidates.sort(key=lambda x: x["weight"], reverse=True)
     selected_sup = []
     for cand in sup_candidates:
-        if all(abs(cand["price"] - s["price"]) >= 35 for s in selected_sup):
+        if all(abs(cand["price"] - s["price"]) >= min_sep for s in selected_sup):
             selected_sup.append(cand)
         if len(selected_sup) == 2:
             break
@@ -528,7 +600,16 @@ def select_final_pivots(current_price, candidates):
 # ==========================================
 # 5. RENDER EXACT DARK-MODE CHART IMAGE
 # ==========================================
-def render_chart(df, session_date, current_price, final_levels, output_path="nq_pivots.png"):
+def render_chart(
+    df,
+    session_date,
+    current_price,
+    final_levels,
+    output_path,
+    y_pad=25.0,
+    min_body=0.25,
+    is_integer_levels=False,
+):
     # Window: 00:00 AM to 09:15 AM EST (555 mins) + 105 mins empty space to 11:00 AM EST
     start_dt = datetime(session_date.year, session_date.month, session_date.day, 0, 0, tzinfo=EST)
     end_dt = datetime(session_date.year, session_date.month, session_date.day, 11, 0, tzinfo=EST)
@@ -553,7 +634,7 @@ def render_chart(df, session_date, current_price, final_levels, output_path="nq_
         color = BULL_COLOR if is_bull else BEAR_COLOR
         ax.plot([t, t], [l, h], color=color, linewidth=0.75, zorder=3)
         lower = min(o, c)
-        height = max(abs(c - o), 0.25)
+        height = max(abs(c - o), min_body)
         rect = Rectangle(
             (t - candle_width / 2, lower),
             candle_width,
@@ -567,8 +648,8 @@ def render_chart(df, session_date, current_price, final_levels, output_path="nq_
 
     # Y-axis bounds framing candles and all pivot levels cleanly
     all_prices = list(df["High"]) + list(df["Low"]) + [lvl["price"] for lvl in final_levels]
-    y_min = min(all_prices) - 25
-    y_max = max(all_prices) + 25
+    y_min = min(all_prices) - y_pad
+    y_max = max(all_prices) + y_pad
     y_span = y_max - y_min
     ax.set_ylim(y_min, y_max)
 
@@ -583,6 +664,7 @@ def render_chart(df, session_date, current_price, final_levels, output_path="nq_
     for lvl in final_levels:
         p = lvl["price"]
         lbl = lvl["label"]
+        price_str = f"{int(round(p)):,}" if is_integer_levels else f"{p:,.2f}"
 
         for step in range(1, num_bands + 1):
             frac = step / num_bands
@@ -595,7 +677,7 @@ def render_chart(df, session_date, current_price, final_levels, output_path="nq_
         ax.text(
             label_x,
             p + (y_span * 0.005),
-            f"{lbl} {p:,.2f}",
+            f"{lbl} {price_str}",
             color=PIVOT_COLOR,
             fontsize=8,
             fontweight="bold",
@@ -642,33 +724,84 @@ def render_chart(df, session_date, current_price, final_levels, output_path="nq_
 
 
 # ==========================================
-# 6. MAIN EXECUTION & DISCORD POST
+# 6. MAIN EXECUTION & DISCORD POST (NQ + QQQ)
 # ==========================================
 def main():
-    session_1m, session_date, current_price, vix_spot, candidates = build_candidate_levels()
-    final_levels = select_final_pivots(current_price, candidates)
-    output_path = "nq_pivots.png"
-    render_chart(session_1m, session_date, current_price, final_levels, output_path)
+    data = build_all_market_data()
+    vix_spot = data["vix_spot"]
 
-    formatted_date = session_date.strftime("%a. %d/%m/%y")
-    levels_summary = " | ".join(
+    # --- NQ Levels & Chart ---
+    nq = data["nq"]
+    nq_levels = select_final_pivots(
+        nq["price"],
+        nq["candidates"],
+        max_range=380.0,
+        merge_dist=18.0,
+        pv_dist=32.0,
+        min_sep=35.0,
+        round_fn=lambda p: round(p * 4) / 4.0,
+    )
+    nq_path = "nq_pivots.png"
+    render_chart(
+        nq["session"],
+        nq["date"],
+        nq["price"],
+        nq_levels,
+        nq_path,
+        y_pad=25.0,
+        min_body=0.25,
+        is_integer_levels=False,
+    )
+
+    # --- QQQ Levels (round whole-dollar numbers) & Chart ---
+    qqq = data["qqq"]
+    qqq_levels = select_final_pivots(
+        qqq["price"],
+        qqq["candidates"],
+        max_range=10.0,
+        merge_dist=0.45,
+        pv_dist=0.80,
+        min_sep=1.0,
+        round_fn=lambda p: float(round(p)),
+    )
+    qqq_path = "qqq_pivots.png"
+    render_chart(
+        qqq["session"],
+        qqq["date"],
+        qqq["price"],
+        qqq_levels,
+        qqq_path,
+        y_pad=0.75,
+        min_body=0.01,
+        is_integer_levels=True,
+    )
+
+    formatted_date = nq["date"].strftime("%a. %d/%m/%y")
+    nq_summary = " | ".join(
         [f"vix-{vix_spot:.2f}"]
-        + [f"{lvl['label']}-{lvl['price']:,.2f}" for lvl in final_levels]
+        + [f"{lvl['label']}-{lvl['price']:,.2f}" for lvl in nq_levels]
+    )
+    qqq_summary = " | ".join(
+        [f"{lvl['label']}-{int(round(lvl['price'])):,}" for lvl in qqq_levels]
     )
 
     payload = {
         "content": (
-            f"**NQ Key Levels & Pivots**\n"
-            f"*{formatted_date}* ||<@&1580684786706419762>||\n"
-            f"{levels_summary}"
+            f"**NQ & QQQ Key Levels & Pivots**\n"
+            f"*{formatted_date}* {ROLE_MENTION}\n"
+            f"nq: {nq_summary}\n"
+            f"qqq: {qqq_summary}"
         )
     }
 
-    with open(output_path, "rb") as f:
+    with open(nq_path, "rb") as f_nq, open(qqq_path, "rb") as f_qqq:
         res = requests.post(
             WEBHOOK_URL,
             data={"payload_json": json.dumps(payload)},
-            files={"file": (output_path, f, "image/png")},
+            files={
+                "file1": (nq_path, f_nq, "image/png"),
+                "file2": (qqq_path, f_qqq, "image/png"),
+            },
             timeout=30,
         )
     print("Discord status:", res.status_code, res.text)
