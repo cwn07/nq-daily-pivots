@@ -609,9 +609,13 @@ def render_chart(
     y_pad=25.0,
     min_body=0.25,
     is_integer_levels=False,
+    start_from_first_candle=False,
 ):
-    # Window: 00:00 AM to 09:15 AM EST (555 mins) + 105 mins empty space to 11:00 AM EST
-    start_dt = datetime(session_date.year, session_date.month, session_date.day, 0, 0, tzinfo=EST)
+    # Window: 00:00 AM (or first available candle) to 11:00 AM EST
+    if start_from_first_candle and not df.empty:
+        start_dt = df.index[0].to_pydatetime() - timedelta(minutes=2)
+    else:
+        start_dt = datetime(session_date.year, session_date.month, session_date.day, 0, 0, tzinfo=EST)
     end_dt = datetime(session_date.year, session_date.month, session_date.day, 11, 0, tzinfo=EST)
 
     # Exact color specification
@@ -653,7 +657,7 @@ def render_chart(
     y_span = y_max - y_min
     ax.set_ylim(y_min, y_max)
 
-    # X-axis limits: 00:00 AM to 11:00 AM EST
+    # X-axis limits
     ax.set_xlim(mdates.date2num(start_dt), mdates.date2num(end_dt))
 
     # Plot Pivot Lines + Continuous Fading Reaction Zones + Bold/Italic Size 8 Labels
@@ -751,6 +755,7 @@ def main():
         y_pad=25.0,
         min_body=0.25,
         is_integer_levels=False,
+        start_from_first_candle=False,
     )
 
     # --- QQQ Levels (round whole-dollar numbers) & Chart ---
@@ -774,6 +779,7 @@ def main():
         y_pad=0.75,
         min_body=0.01,
         is_integer_levels=True,
+        start_from_first_candle=True,
     )
 
     formatted_date = nq["date"].strftime("%a. %d/%m/%y")
